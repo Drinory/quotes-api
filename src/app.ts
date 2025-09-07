@@ -25,6 +25,7 @@ export async function buildApp(opts = {}) {
   await app.register(import('./plugins/cookies.js'));
   await app.register(import('./plugins/rate-limit.js'));
   await app.register(import('./plugins/swagger.js'));
+  await app.register(import('./plugins/graphql.js'));
 
   // Register error handling middleware
   await app.register(import('./middleware/error-handler.js'));

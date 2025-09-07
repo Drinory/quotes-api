@@ -11,6 +11,8 @@ async function start() {
     await app.listen({ port: PORT, host: HOST });
     app.log.info(`🚀 Server listening on http://${HOST}:${PORT}`);
     app.log.info(`📚 API docs available at http://${HOST}:${PORT}/docs`);
+    app.log.info(`🚀 GraphQL endpoint at http://${HOST}:${PORT}/graphql`);
+    app.log.info(`🎮 GraphiQL playground at http://${HOST}:${PORT}/graphiql`);
   } catch (err) {
     app.log.error(err);
     process.exit(1);
