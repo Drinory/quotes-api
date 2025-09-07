@@ -26,8 +26,14 @@ export async function buildApp(opts = {}) {
   await app.register(import('./plugins/rate-limit.js'));
   await app.register(import('./plugins/swagger.js'));
 
+  // Register error handling middleware
+  await app.register(import('./middleware/error-handler.js'));
+
   // Register routes
   await app.register(import('./routes/health.js'));
+  await app.register(import('./routes/quotes/random.js'));
+  await app.register(import('./routes/quotes/like.js'));
+  await app.register(import('./routes/quotes/similar.js'));
 
   return app;
 }
