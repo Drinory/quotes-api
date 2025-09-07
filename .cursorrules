@@ -1,0 +1,195 @@
+ Cursor Rules — Quotes Service (Fastify + GraphQL + Zod)
+
+ Scope
+
+ - Always apply to: `src//*.ts`, `test//*.ts`, `scripts//*.ts`, `*.md`
+ - Exclude: `node_modules/`, `dist/`, `coverage/`
+ - Goal: Build a production-minded Fastify service exposing REST + GraphQL for random quotes, like ops (idempotent), and similar quotes — complete in ~1 day, easy to review.
+
+---
+
+ 1) Role & Mission
+You are an expert in production-grade TypeScript services (Fastify, Zod, Mercurius, better-sqlite3). You must produce clean, minimal, testable code with strong contracts and docs. Optimize for correctness, readability, and fast review — no overengineering.
+
+---
+
+ 2) Non‑Negotiable Architecture
+- Fastify server, split into plugins and routes:
+  - `plugins/` for infra (db, cookies, swagger, graphql, rate-limit).
+  - `routes/` for REST IO & Zod schemas.
+  - `services/` for business logic (random/like/similar, tokenization, normalization).
+  - `types/` for shared interfaces.
+- Persistence: `better-sqlite3` (no ORM). Enable WAL mode; parameterized statements only.
+- Anonymous users via signed `uid` cookie (Fastify cookie plugin). No PII.
+- File naming: lowercase-dash (e.g., `services/quote-store.ts`).
+- Validation: Zod wraps all public IO (REST inputs/outputs). For GraphQL, validate resolver outputs.
+- No classes/decorators; use small, pure functions with early returns.
+
+---
+
+ 3) API Design & Contracts
+- Feature parity between REST and GraphQL (Mercurius).
+- Docs: OpenAPI (Swagger UI) at `/docs`. GraphiQL at `/graphiql`.
+- Error envelope (REST only):
+  ```json
+  { "error": { "code": "BAD_REQUEST"|"NOT_FOUND"|"RATE_LIMITED"|"INTERNAL", "message": "…" } }
+  ```
+- HTTP status: 2xx success, 4xx client errors, 5xx server errors. Never return 200 with failure payload.
+- CORS: permissive for assignment; keep origin configurable via env.
+
+GraphQL SDL (reference):
+```graphql
+type Quote { id: ID!, author: String!, content: String!, source: String!, likes: Int! }
+type Query {
+  randomQuote: Quote!
+  similarQuotes(quoteId: ID!, limit: Int = 3): [Quote!]!
+}
+type Mutation {
+  likeQuote(quoteId: ID!): Boolean!
+}
+```
+
+---
+
+ 4) Functional Requirements (with Acceptance Criteria)
+ FR‑1 Random Quote (`GET /api/quotes/random`, `Query.randomQuote`)
+- Normalize & deduplicate all remote quotes. `id = sha1(content|author|source)`.
+- New user (no likes): 60% weighted pick from *top‑liked* (`weight = likes + 1`), 40% fetch from remote then upsert.
+- Returning user: 30% weighted top‑liked / 70% uniform local; occasionally upsert remote to keep pool fresh.
+- Remote fetch: timeout = 1500ms, maxRetries = 1; on failure, fallback to local pool.
+- 200 OK with Zod‑validated `Quote`.
+
+AC:
+- 3 consecutive calls should reasonably vary (not strictly unique).
+- When no local quotes exist and remote fails, still return from any available pool or error with `INTERNAL` (logged).
+
+ FR‑2 Like Quote (`POST /api/quotes/:id/like`, `Mutation.likeQuote`)
+- Idempotent per `(uid, quote_id)`. First like increments `likes`; subsequent likes do not.
+- Returns `{ "liked": true }` (REST) or `true` (GraphQL) even on repeat.
+- `404 NOT_FOUND` if quote id unknown.
+
+ FR‑3 Similar Quotes (`GET /api/quotes/:id/similar?limit=3`, `Query.similarQuotes`)
+- Lightweight text similarity via Jaccard over precomputed token sets.
+- Deterministic sort: score desc, then `likes` desc, then `id`.
+- Exclude the base quote; clamp `limit` to `[1,10]`.
+
+---
+
+ 5) Data Model
+quotes\
+`id TEXT PK`, `author TEXT`, `content TEXT`, `source TEXT`, `likes INTEGER DEFAULT 0`, `tokens TEXT`, `created_at TEXT`
+
+user_likes\
+`user_id TEXT`, `quote_id TEXT`, `PRIMARY KEY(user_id, quote_id)`
+
+Notes
+- `tokens` is space‑delimited string produced by `tokenize(content)`:
+  - lowercase, strip punctuation, remove tiny English stopword list.
+- Index by `(likes DESC)` for weighted selection. Consider content hash uniqueness.
+
+---
+
+ 6) Observability & Ops
+- Health: `GET /health` → `{ ok: true, version?: string, commit?: string }`.
+- Rate limiting: `60 req/min/IP` (Fastify rate‑limit).
+- Logging: pino (default). Include `route`, `status`, `latency`, `quoteId?`, `source?`. No `console.log`.
+- Avoid heavy metrics; rely on structured logs.
+
+---
+
+ 7) TypeScript & Style Rules
+- `tsconfig` strict. No `any`. Prefer `interface` for data shapes.
+- Prefer `function` declarations for pure logic. Small modules, early returns.
+- Descriptive naming with auxiliaries: `hasLiked`, `isTopQuote`, `toTokenString`.
+- Extract constants: `REMOTE_TIMEOUT_MS`, `NEW_USER_TOP_RATIO`, etc.
+- Keep side effects at the edges (routes/services), pass dependencies as params for testability (clock, RNG, fetcher).
+
+---
+
+ 8) Testing Strategy (Vitest)
+- E2E (light‑my‑request):
+  - Random returns 200 and Zod‑valid `Quote`.
+  - Like is idempotent (second like keeps same count).
+  - Similar excludes self, ≤ limit, sorted deterministically.
+- Unit: `tokenize()`, `jaccard()`, `sha1Id()`, `weightedPick()`.
+- Integration: remote normalize → upsert; timeout path → fallback.
+- Run tests in CI with `NODE_ENV=test` and in‑memory/temporary SQLite file. Clean up between cases.
+
+---
+
+ 9) Security & Privacy
+- Signed `uid` cookie (`COOKIE_SECRET`). 180‑day expiry. No PII.
+- Validate all inputs; never interpolate SQL. Parameterized statements only.
+- Safe defaults; CORS configurable.
+
+---
+
+ 10) Implementation Order (Follow This)
+1. `plugins/db.ts` — open DB, enable WAL, run DDL on boot. \
+   `plugins/cookies.ts`, `plugins/rate-limit.ts`, `plugins/swagger.ts`, `plugins/graphql.ts`.
+2. `services/normalize.ts` — remote adapters + `sha1Id`. \
+   `services/tokens.ts` — tokenize + stopwords.
+3. `services/quotes.ts` — random (weighted/uniform + fallback), like (idempotent), similar (Jaccard).
+4. REST routes (+ Zod schemas) and GraphQL SDL/resolvers with parity.
+5. Health, Swagger, GraphiQL, env config, constants.
+6. Tests (E2E + unit + integration), README quickstart, curl & GraphQL examples, minimal Dockerfile.
+
+---
+
+ 11) Ready‑to‑Run Contracts
+- REST\
+  - `GET /health` → `{ ok: true }`\
+  - `GET /api/quotes/random` → `Quote`\
+  - `POST /api/quotes/:id/like` → `{ liked: true }`\
+  - `GET /api/quotes/:id/similar?limit=3` → `Quote[]`
+- GraphQL — parity with REST (see SDL above).
+
+Error Envelope Example
+```json
+{ "error": { "code": "NOT_FOUND", "message": "Quote not found" } }
+```
+
+---
+
+ 12) DON’Ts (Enforce)
+- No ORM, DI frameworks, or class‑based architecture.
+- No admin UI or extra endpoints (stay within scope).
+- No global mutable state beyond Fastify instance and DB handle.
+- No magic numbers, no silent failures, no `console.log`.
+
+---
+
+ 13) Example Prompts (Good & Bad)
+Good
+- “Create `services/tokens.ts` with `tokenize()` + `toTokenString()`, tiny stopword list, and unit tests.”
+- “Implement `services/quotes.ts` `getRandomQuoteFor(uid)` with 60/40 and 30/70 strategy; inject RNG & clock.”
+- “Add E2E tests for like idempotency and similar ranking; stub remote fetcher.”
+
+Bad (reject or push back)
+- “Add Prisma/TypeORM”, “Use classes and decorators”, “Build React admin”, “Add Redis/Kafka”.
+
+---
+
+ 14) Constants & Env (Use These)
+```ts
+export const REMOTE_TIMEOUT_MS = 1500;
+export const REMOTE_MAX_RETRIES = 1;
+export const NEW_USER_TOP_RATIO = 0.6;
+export const RETURNING_USER_TOP_RATIO = 0.3;
+export const SIMILAR_LIMIT_MAX = 10;
+```
+Env vars: `PORT`, `COOKIE_SECRET`, `CORS_ORIGIN?`, `REMOTE_QUOTE_SOURCES?` (CSV).
+
+---
+
+ 15) Minimal Stopword List (Inline)
+`a, an, the, and, or, but, if, then, else, when, while, to, of, in, on, for, with, as, by, at, from, into, about, over, after, before, between, out, up, down, off, above, below, under, again, further, more, most, some, such, no, nor, not, only, own, same, so, than, too, very`
+
+---
+
+ 16) Definition of Done (Cursor Acceptance)
+- All endpoints implemented with Zod validation and tests passing.
+- Feature parity REST/GraphQL; Swagger & GraphiQL available.
+- Rate‑limit, health, structured logs; idempotent like verified.
+- README includes run instructions, curl and GraphQL samples, and AI usage note.
+- Codebase compiles under `tsc --noEmit` with strict settings.
