@@ -1,4 +1,5 @@
 import { buildApp } from './app.js';
+import { PORT, HOST } from './constants.js';
 
 /**
  * Start the Fastify server
@@ -7,11 +8,9 @@ async function start() {
   const app = await buildApp();
 
   try {
-    const port = Number(process.env.PORT) || 3000;
-    const host = process.env.HOST || '0.0.0.0';
-
-    await app.listen({ port, host });
-    app.log.info(`🚀 Server listening on http://${host}:${port}`);
+    await app.listen({ port: PORT, host: HOST });
+    app.log.info(`🚀 Server listening on http://${HOST}:${PORT}`);
+    app.log.info(`📚 API docs available at http://${HOST}:${PORT}/docs`);
   } catch (err) {
     app.log.error(err);
     process.exit(1);
